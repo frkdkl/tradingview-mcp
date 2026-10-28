@@ -107,13 +107,25 @@ export async function reconnectTo(targetId) {
   return connect(targetId);
 }
 
+/**
+ * Pick the CDP target the cached client should attach to.
+ * Prefer a chart page; fall back to any tradingview.com page. The fallback must
+ * match the host, not the bare word: Desktop's internal windows live under
+ * file:///Applications/TradingView.app/... (tooltip, shell, drag service) and
+ * match /tradingview/i. Right after tv_launch the chart page does not exist yet,
+ * so the tooltip window won — and getClient() kept it, because its liveness
+ * check passes there. Returning null instead lets connect() retry until the
+ * chart is up.
+ */
+export function pickChartTarget(targets) {
+  return targets.find(t => t.type === 'page' && /tradingview\.com\/chart/i.test(t.url))
+    || targets.find(t => t.type === 'page' && /^https?:\/\/([^/]*\.)?tradingview\.com\//i.test(t.url))
+    || null;
+}
+
 async function findChartTarget() {
   const resp = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/list`);
-  const targets = await resp.json();
-  // Prefer targets with tradingview.com/chart in the URL
-  return targets.find(t => t.type === 'page' && /tradingview\.com\/chart/i.test(t.url))
-    || targets.find(t => t.type === 'page' && /tradingview/i.test(t.url))
-    || null;
+  return pickChartTarget(await resp.json());
 }
 
 async function findTargetById(id) {
