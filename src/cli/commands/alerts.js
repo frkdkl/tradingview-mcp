@@ -22,12 +22,11 @@ register('alert', {
       }),
     }],
     ['delete', {
-      description: 'Delete alerts',
+      description: 'Delete one alert by id (deleting all at once is disabled)',
       options: {
-        all: { type: 'boolean', description: 'Delete all alerts' },
         id: { type: 'string', description: 'Alert id to delete (from alert list)' },
       },
-      handler: (opts) => core.deleteAlerts({ delete_all: opts.all, alert_id: opts.id ? Number(opts.id) : undefined }),
+      handler: (opts) => core.deleteAlerts({ alert_id: opts.id ? Number(opts.id) : undefined }),
     }],
   ]),
 });

@@ -95,17 +95,17 @@ export async function list() {
 }
 
 export async function deleteAlerts({ delete_all, alert_ids, alert_id } = {}) {
-  // Resolve the set of alert ids to delete.
+  // Fork `lokal`: deleting every alert at once is refused. The account carries dozens of alerts
+  // tied to registries in the vault; one flag would wipe them all. Delete by id only.
+  if (delete_all) {
+    return { success: false, source: 'internal_api', error: 'delete_all is disabled in this fork — delete alerts one by one with alert_id (from alert_list).' };
+  }
   let ids = [];
   if (Array.isArray(alert_ids)) ids = ids.concat(alert_ids);
   if (alert_id != null) ids.push(alert_id);
-  if (delete_all) {
-    const listed = await list();
-    ids = (listed.alerts || []).map((a) => a.alert_id);
-  }
   ids = ids.filter((x) => x != null);
   if (!ids.length) {
-    return { success: false, source: 'internal_api', error: delete_all ? 'No alerts to delete.' : 'Provide delete_all: true or an alert_id to delete.' };
+    return { success: false, source: 'internal_api', error: 'Provide an alert_id to delete (from alert_list).' };
   }
 
   const result = await evaluate(`
