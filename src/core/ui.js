@@ -1,12 +1,26 @@
 /**
  * Core UI automation logic.
  */
-import { evaluate, evaluateAsync, getClient } from '../connection.js';
+import { evaluate, evaluateAsync, getClient, clickAt } from '../connection.js';
+import { openPineEditor, closePineEditor, PINE_EDITOR_OPEN_JS } from './pine.js';
 
-export async function click({ by, value }) {
+function _resolve(deps) {
+  return {
+    evaluate: deps?.evaluate || evaluate,
+    getClient: deps?.getClient || getClient,
+    sleep: deps?.sleep || ((ms) => new Promise((r) => setTimeout(r, ms))),
+  };
+}
+
+// Fork `lokal`: a JS .click() opens a TradingView dropdown but does not select a menu entry
+// (WERKZEUG-FALLEN Pine, "Menü-Einträge brauchen einen echten Mausklick"). The lookup is unchanged;
+// the element now gets real CDP mouse events at its centre — when a click there hits the element.
+// A hidden, off-screen or covered element keeps the old JS click (method: 'js_click').
+export async function click({ by, value, _deps }) {
+  const { evaluate, getClient } = _resolve(_deps);
   const escaped = JSON.stringify(value);
   const result = await evaluate(`
-    (function() {
+    (function uiClick() {
       var by = ${JSON.stringify(by)};
       var value = ${escaped};
       var el = null;
@@ -20,16 +34,50 @@ export async function click({ by, value }) {
         }
       } else if (by === 'class-contains') el = document.querySelector('[class*="' + value.replace(/"/g, '\\\\"') + '"]');
       if (!el) return { found: false };
-      el.click();
-      return { found: true, tag: el.tagName.toLowerCase(), text: (el.textContent || '').trim().substring(0, 80), aria_label: el.getAttribute('aria-label') || null, data_name: el.getAttribute('data-name') || null };
+      var info = { found: true, tag: el.tagName.toLowerCase(), text: (el.textContent || '').trim().substring(0, 80), aria_label: el.getAttribute('aria-label') || null, data_name: el.getAttribute('data-name') || null };
+      var r = el.getBoundingClientRect();
+      var x = r.left + r.width / 2, y = r.top + r.height / 2;
+      var hit = (r.width > 0 && r.height > 0) ? document.elementFromPoint(x, y) : null;
+      if (hit && (hit === el || el.contains(hit))) { info.method = 'mouse'; info.x = x; info.y = y; }
+      else { el.click(); info.method = 'js_click'; }
+      return info;
     })()
   `);
   if (!result || !result.found) throw new Error('No matching element found for ' + by + '="' + value + '"');
-  return { success: true, clicked: result };
+  if (result.method === 'mouse') await clickAt(await getClient(), result.x, result.y);
+  return {
+    success: true, clicked: result,
+    ...(result.method === 'js_click' && { note: 'Element not hit at its centre (hidden, off-screen or covered) — JS click sent, which TradingView menus may ignore.' }),
+  };
 }
 
-export async function openPanel({ panel, action }) {
-  const isBottomPanel = panel === 'pine-editor' || panel === 'strategy-tester';
+export async function openPanel({ panel, action, _deps }) {
+  // Fork `lokal`: for the Pine Editor this reported `performed: "opened"` / `"closed"` without effect,
+  // and `was_open` was always false (WERKZEUG-FALLEN Pine). The state is measured through Monaco's
+  // input textarea before and after; the Pine button gets a real click when the API does not move
+  // the panel. Success only when the measured state is the requested one.
+  if (panel === 'pine-editor') {
+    const { evaluate } = _resolve(_deps);
+    const wasOpen = !!(await evaluate(PINE_EDITOR_OPEN_JS));
+    const wantOpen = action === 'open' || (action === 'toggle' && !wasOpen);
+    let isOpen, method, performed;
+    if (wantOpen) {
+      const r = wasOpen ? { open: true, method: null } : await openPineEditor({ requireMonaco: false, _deps });
+      isOpen = r.open; method = r.method;
+      performed = wasOpen ? 'already_open' : (isOpen ? 'opened' : 'none');
+    } else {
+      const r = wasOpen ? await closePineEditor({ _deps }) : { open: false, method: null };
+      isOpen = r.open; method = r.method;
+      performed = !wasOpen ? 'already_closed' : (isOpen ? 'none' : 'closed');
+    }
+    const ok = wantOpen ? isOpen : !isOpen;
+    return {
+      success: ok, panel, action, was_open: wasOpen, is_open: isOpen, performed,
+      ...(method && { method }),
+      ...(!ok && { error: `Pine Editor is still ${isOpen ? 'open' : 'closed'} after the attempt (measured via textarea.inputarea).` }),
+    };
+  }
+  const isBottomPanel = panel === 'strategy-tester';
   if (isBottomPanel) {
     const widgetName = panel === 'pine-editor' ? 'pine-editor' : 'backtesting';
     const result = await evaluate(`

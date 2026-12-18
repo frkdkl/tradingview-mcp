@@ -166,6 +166,9 @@ export async function manageIndicator({ action, indicator, entity_id, inputs: in
       entity_id: entityId,
       new_study_count: newIds.length,
       ...(appliedInputs && { inputs: appliedInputs }),
+      // Fork `lokal`: createStudy only knows built-in names — VWAP and own or community scripts
+      // add nothing. Say where the working path is instead of a bare failure.
+      ...(!newIds.length && { error: `createStudy added nothing for "${indicator}" — it takes built-in names only. For VWAP and own or community scripts use indicator_add (search dialog).` }),
     };
   } else if (action === 'remove') {
     if (!entity_id) throw new Error('entity_id required for remove action. Use chart_get_state to find study IDs.');

@@ -162,6 +162,14 @@ export async function evaluateAsync(expression) {
   return evaluate(expression, { awaitPromise: true });
 }
 
+// Fork `lokal`: a real left click at viewport coordinates (CSS px), as ui_mouse_click sends it.
+// TradingView menu entries and the Pine button ignore a JS .click(); shared by ui_click and the Pine tools.
+export async function clickAt(client, x, y) {
+  await client.Input.dispatchMouseEvent({ type: 'mouseMoved', x, y });
+  await client.Input.dispatchMouseEvent({ type: 'mousePressed', x, y, button: 'left', buttons: 0, clickCount: 1 });
+  await client.Input.dispatchMouseEvent({ type: 'mouseReleased', x, y, button: 'left' });
+}
+
 export async function disconnect() {
   if (client) {
     try { await client.close(); } catch {}

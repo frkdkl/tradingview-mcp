@@ -73,7 +73,7 @@ register('pine', {
       },
     }],
     ['save', {
-      description: 'Save the current Pine Script (Ctrl+S)',
+      description: 'Save the current Pine Script (Cmd/Ctrl+S, verified against the saved version)',
       handler: () => core.save(),
     }],
     ['new', {
