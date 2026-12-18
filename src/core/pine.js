@@ -98,6 +98,27 @@ const PINE_BUTTON_POINT_JS = `
   })()
 `;
 
+// Fork `lokal`: closing failed live (2026-12-18) — the API left the panel open and the Pine button's
+// hit test failed. The panel's own "Close" button: the nearest ancestor of the editor that holds a
+// button labelled Close, so no other dialog's Close is hit.
+const PINE_PANEL_CLOSE_POINT_JS = `
+  (function pinePanelClosePoint() {
+    var node = document.querySelector('.pine-editor-monaco');
+    var btn = null;
+    for (var i = 0; i < 25 && node && !btn; i++) {
+      node = node.parentElement;
+      if (!node) break;
+      btn = Array.prototype.find.call(node.querySelectorAll('button, [role="button"]'), function(b) {
+        var t = b.getAttribute('aria-label') || b.getAttribute('title') || '';
+        return /^close$/i.test(t) && b.offsetParent !== null;
+      }) || null;
+    }
+    if (!btn) return null;
+    var r = btn.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()
+`;
+
 async function clickPineButton(deps) {
   const pt = await deps.evaluate(PINE_BUTTON_POINT_JS);
   if (!pt) return false;
@@ -162,6 +183,15 @@ export async function closePineEditor({ _deps } = {}) {
   if (open && await clickPineButton(deps)) {
     method = 'button_click';
     for (let i = 0; i < 15 && open; i++) { await deps.sleep(200); open = await isOpen(); }
+  }
+  if (open) {
+    const pt = await deps.evaluate(PINE_PANEL_CLOSE_POINT_JS);
+    if (pt) {
+      const c = await deps.getClient();
+      await clickAt(c, pt.x, pt.y);
+      method = 'close_button';
+      for (let i = 0; i < 15 && open; i++) { await deps.sleep(200); open = await isOpen(); }
+    }
   }
   return { closed: !open, was_open: true, open, method };
 }
@@ -551,36 +581,42 @@ export async function setSource({ source, _deps }) {
   return out;
 }
 
+// Fork `lokal`: compiling never saves. TradingView shows "Add to chart" and "Save script" as icon
+// buttons whose name is only in `title` — the text match found neither, and both compile paths fell
+// back to the save button: on a new script that opened the save dialog, on a saved one it would have
+// overwritten it (2026-12-18, live). Match text, title or aria-label; return the centre for a real click.
+export const CHART_BUTTON_JS = `(function chartButton() {
+  var btns = document.querySelectorAll('button, [role="button"]');
+  var add = null, upd = null;
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i];
+    if (b.offsetParent === null) continue;
+    var label = ((b.textContent || '').trim() || b.getAttribute('title') || b.getAttribute('aria-label') || '').trim();
+    if (!add && /^add to chart$/i.test(label)) add = b;
+    if (!upd && /^update on chart$/i.test(label)) upd = b;
+  }
+  var hit = add || upd;
+  if (!hit) return null;
+  var r = hit.getBoundingClientRect();
+  return { label: add ? 'Add to chart' : 'Update on chart', x: r.x + r.width / 2, y: r.y + r.height / 2 };
+})()`;
+
+async function clickChartButton(deps) {
+  const hit = await deps.evaluate(CHART_BUTTON_JS);
+  if (!hit) return null;
+  const c = await deps.getClient();
+  await clickAt(c, hit.x, hit.y);
+  return hit.label;
+}
+
 export async function compile({ _deps } = {}) {
   const deps = _resolve(_deps);
-  const { evaluate, getClient, sleep } = deps;
+  const { getClient, sleep } = deps;
   const editorReady = await ensurePineEditorOpen({ _deps });
   if (!editorReady) throw new Error('Could not open Pine Editor.');
   const focus = await focusEditor({ _deps });
 
-  const clicked = await evaluate(`
-    (function() {
-      var btns = document.querySelectorAll('button');
-      var fallback = null;
-      var saveBtn = null;
-      for (var i = 0; i < btns.length; i++) {
-        var text = btns[i].textContent.trim();
-        if (/save and add to chart/i.test(text)) {
-          btns[i].click();
-          return 'Save and add to chart';
-        }
-        if (!fallback && /^(Add to chart|Update on chart)/i.test(text)) {
-          fallback = btns[i];
-        }
-        if (!saveBtn && btns[i].className.indexOf('saveButton') !== -1 && btns[i].offsetParent !== null) {
-          saveBtn = btns[i];
-        }
-      }
-      if (fallback) { fallback.click(); return fallback.textContent.trim(); }
-      if (saveBtn) { saveBtn.click(); return 'Pine Save'; }
-      return null;
-    })()
-  `);
+  const clicked = await clickChartButton(deps);
 
   if (!clicked) {
     // Fork `lokal`: the shortcut fallback only with the focus in the editor (see NO_FOCUS_ERROR).
@@ -743,28 +779,7 @@ export async function smartCompile({ _deps } = {}) {
   const savedBefore = await savedScripts(deps);
   const focus = await focusEditor({ _deps });
 
-  const buttonClicked = await evaluate(`
-    (function compileButton() {
-      var btns = document.querySelectorAll('button');
-      var addBtn = null;
-      var updateBtn = null;
-      var saveBtn = null;
-      for (var i = 0; i < btns.length; i++) {
-        var text = btns[i].textContent.trim();
-        if (/save and add to chart/i.test(text)) {
-          btns[i].click();
-          return 'Save and add to chart';
-        }
-        if (!addBtn && /^add to chart$/i.test(text)) addBtn = btns[i];
-        if (!updateBtn && /^update on chart$/i.test(text)) updateBtn = btns[i];
-        if (!saveBtn && btns[i].className.indexOf('saveButton') !== -1 && btns[i].offsetParent !== null) saveBtn = btns[i];
-      }
-      if (addBtn) { addBtn.click(); return 'Add to chart'; }
-      if (updateBtn) { updateBtn.click(); return 'Update on chart'; }
-      if (saveBtn) { saveBtn.click(); return 'Pine Save'; }
-      return null;
-    })()
-  `);
+  const buttonClicked = await clickChartButton(deps);
 
   if (!buttonClicked) {
     if (!focus.focused) {

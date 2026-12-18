@@ -32,6 +32,16 @@ export async function click({ by, value, _deps }) {
           var text = candidates[i].textContent.trim();
           if (text === value || text.toLowerCase() === value.toLowerCase()) { el = candidates[i]; break; }
         }
+        // Fork \`lokal\`: a menu entry carries its shortcut in the same element ("Indicator⌘ K, ⌘ I"),
+        // so the exact match missed it. Second pass: the text starts with the value and the next
+        // character is not a letter or digit ("Indicator" does not match "Indicators").
+        if (!el) {
+          var want = value.toLowerCase();
+          for (var j = 0; j < candidates.length; j++) {
+            var t2 = candidates[j].textContent.trim().toLowerCase();
+            if (t2.indexOf(want) === 0 && !/[a-z0-9\u00c0-\u024f]/i.test(t2.charAt(want.length))) { el = candidates[j]; break; }
+          }
+        }
       } else if (by === 'class-contains') el = document.querySelector('[class*="' + value.replace(/"/g, '\\\\"') + '"]');
       if (!el) return { found: false };
       var info = { found: true, tag: el.tagName.toLowerCase(), text: (el.textContent || '').trim().substring(0, 80), aria_label: el.getAttribute('aria-label') || null, data_name: el.getAttribute('data-name') || null };

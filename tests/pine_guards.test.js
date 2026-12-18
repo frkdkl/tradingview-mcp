@@ -86,10 +86,13 @@ function fakeTv(opts = {}) {
         return { set: true, value: page.editorValue, pick: page.pick, count: page.count, visible: page.editorVisible };
       }
       case 'chartStudySignatures': return compiled && page.studiesAfterCompile ? page.studiesAfterCompile : page.studies;
-      case 'compileButton':
-      case 'compileButtonRaw':
-        if (page.compileButton) compiled = true;
-        return page.compileButton;
+      case 'chartButton':
+        // CHART_BUTTON_JS finds only "Add to chart" / "Update on chart" — never the save button.
+        if (page.compileButton === 'Add to chart' || page.compileButton === 'Update on chart') {
+          compiled = true;
+          return { label: page.compileButton, x: 900, y: 50 };
+        }
+        return null;
       case 'compileMarkers': return page.markers;
       case 'openScriptFetch': return { success: true, name: 'MTA These', id: 'USER;abc', lines: 64 };
       default: return undefined;
@@ -336,7 +339,7 @@ describe('focus before the shortcut or the button', () => {
   it('pine_compile focuses before clicking the button', async () => {
     const tv = fakeTv();
     const r = await pine.compile({ _deps: tv._deps });
-    assert.ok(tv.at('eval:focusPineEditor') < tv.at('eval:compileButtonRaw'));
+    assert.ok(tv.at('eval:focusPineEditor') < tv.at('eval:chartButton'));
     assert.equal(r.focus, 'api');
   });
 
@@ -350,7 +353,7 @@ describe('focus before the shortcut or the button', () => {
   it('pine_smart_compile focuses before clicking the button', async () => {
     const tv = fakeTv({ studiesAfterCompile: [{ id: 's1', sig: 'pid|2|12|9' }] });
     await pine.smartCompile({ _deps: tv._deps });
-    assert.ok(tv.at('eval:focusPineEditor') < tv.at('eval:compileButton'));
+    assert.ok(tv.at('eval:focusPineEditor') < tv.at('eval:chartButton'));
   });
 
   it('pine_smart_compile sends ⌘Enter only with the focus in the editor', async () => {
@@ -467,19 +470,12 @@ describe('pine_smart_compile — success only when the chart or a saved version 
     assert.deepEqual(r.evidence.added, ['s2']);
   });
 
-  it('verifies the Pine Save path by a changed saved version', async () => {
+  it('never falls back to the save button (2026-12-18, live: it opened the save dialog)', async () => {
     const tv = fakeTv({ compileButton: 'Pine Save', focus: 'none' });
-    // the click on the save button lands the save; the list shows it afterwards
-    const realEval = tv._deps.evaluate;
-    let clicked = false;
-    tv._deps.evaluate = tv._deps.evaluateAsync = async (expr) => {
-      if (nameOf(expr) === 'compileButton') clicked = true;
-      if (clicked && nameOf(expr) === 'list') return { scripts: [{ id: 'USER;abc', name: 'MTA These', version: '3.0', modified: 200 }] };
-      return realEval(expr);
-    };
     const r = await pine.smartCompile({ _deps: tv._deps });
-    assert.equal(r.verified, true);
-    assert.equal(r.evidence.kind, 'saved_version_changed');
+    assert.equal(r.success, false);
+    assert.equal(r.button_clicked, null);
+    assert.equal(tv.keys().some((k) => k.includes(':s:')), false);
   });
 
   it('flags verified false when nothing changed, even without error markers', async () => {
@@ -560,5 +556,23 @@ describe('ui_click — real mouse events at the element centre', () => {
   it('still throws when nothing matches', async () => {
     const p = uiPage();
     await assert.rejects(click({ by: 'data-name', value: 'nope', _deps: p._deps }), /No matching element/);
+  });
+});
+
+describe('CHART_BUTTON_JS — icon buttons carry their name in title', () => {
+  function doc(buttons) {
+    return { querySelectorAll: () => buttons.map((b) => ({
+      textContent: b.text || '', offsetParent: {},
+      getAttribute: (k) => (k === 'title' ? b.title || null : null),
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 30, height: 40 }),
+    })) };
+  }
+  it('finds "Add to chart" by title', () => {
+    const r = vm.runInNewContext(pine.CHART_BUTTON_JS, { document: doc([{ title: 'Save script' }, { title: 'Add to chart' }]) });
+    assert.equal(r.label, 'Add to chart');
+    assert.equal(r.x, 25);
+  });
+  it('returns nothing when only the save button exists', () => {
+    assert.equal(vm.runInNewContext(pine.CHART_BUTTON_JS, { document: doc([{ title: 'Save script' }, { text: 'Publish script' }]) }), null);
   });
 });
