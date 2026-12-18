@@ -6,41 +6,9 @@ import { existsSync, cpSync, rmSync, readdirSync } from 'fs';
 import { execSync, spawn } from 'child_process';
 import { dirname, basename, join } from 'path';
 
-// Best-effort git-pull update check: compare local HEAD to origin's default
-// branch on GitHub. Never throws — returns null on any failure (offline,
-// detached HEAD, not a git checkout) so it can't break the health check.
-let _updateCache = null;
-async function checkForUpdate() {
-  if (_updateCache && (Date.now() - _updateCache.at) < 3600_000) return _updateCache.value;
-  let value = null;
-  try {
-    const localSha = execSync('git rev-parse HEAD', { timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-    const remoteUrl = execSync('git config --get remote.origin.url', { timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-    const m = remoteUrl.match(/github\.com[:/](.+?)(?:\.git)?$/);
-    if (localSha && m) {
-      const repo = m[1];
-      const http = await import('https');
-      const remoteSha = await new Promise((resolve) => {
-        const req = http.get({
-          host: 'api.github.com', path: `/repos/${repo}/commits/HEAD`,
-          headers: { 'User-Agent': 'tradingview-mcp', Accept: 'application/vnd.github.sha' },
-        }, (res) => { let d = ''; res.on('data', (c) => d += c); res.on('end', () => resolve(res.statusCode === 200 ? d.trim() : null)); });
-        req.on('error', () => resolve(null));
-        req.setTimeout(3000, () => { req.destroy(); resolve(null); });
-      });
-      if (remoteSha) {
-        value = {
-          update_available: remoteSha !== localSha,
-          local_commit: localSha.slice(0, 8),
-          latest_commit: remoteSha.slice(0, 8),
-          ...(remoteSha !== localSha && { hint: 'Run the tv_update tool (or `tv update` CLI) to update, then restart the MCP server.' }),
-        };
-      }
-    }
-  } catch { /* best-effort */ }
-  _updateCache = { at: Date.now(), value };
-  return value;
-}
+// Fork `lokal`: the update check against GitHub is gone. The upstream repository no longer exists,
+// and the git calls ran in the server's working directory — the vault — so the check asked GitHub
+// about the vault repository and pointed to tv_update, which has nothing left to fetch.
 
 export async function healthCheck() {
   await getClient();
@@ -66,8 +34,6 @@ export async function healthCheck() {
     })()
   `);
 
-  const update = await checkForUpdate();
-
   return {
     success: true,
     cdp_connected: true,
@@ -78,7 +44,6 @@ export async function healthCheck() {
     chart_resolution: state?.resolution || 'unknown',
     chart_type: state?.chartType ?? null,
     api_available: state?.apiAvailable ?? false,
-    ...(update && { update }),
   };
 }
 
@@ -356,6 +321,23 @@ export async function launch({ port, kill_existing, _deps } = {}) {
       await deps.delay(1500);
     } catch { /* may not be running */ }
   };
+
+  // Fork `lokal`: killing a TradingView that already serves CDP throws away the page state (the
+  // vault's injected tools) for nothing. Unless kill_existing is passed explicitly, reuse it.
+  if (kill_existing === undefined) {
+    let running = null;
+    try { running = await deps.probeCdp(cdpPort); } catch { running = null; }
+    if (running) {
+      let parsed = {};
+      try { parsed = JSON.parse(running); } catch { /* keep empty */ }
+      return {
+        success: true, platform, already_running: true, binary: tvPath,
+        cdp_port: cdpPort, cdp_url: `http://${CDP_HOST}:${cdpPort}`,
+        browser: parsed.Browser, user_agent: parsed['User-Agent'],
+        note: 'TradingView already serves CDP on this port — nothing restarted. Pass kill_existing: true to force a restart.',
+      };
+    }
+  }
 
   if (killFirst) await killExisting();
 

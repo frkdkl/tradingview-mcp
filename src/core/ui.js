@@ -296,7 +296,17 @@ export async function findElement({ query, strategy }) {
   return { success: true, query, strategy: strat, count: results?.length || 0, elements: results || [] };
 }
 
-export async function uiEvaluate({ expression }) {
-  const result = await evaluate(expression);
-  return { success: true, result };
+// Fork `lokal`: a Promise used to come back as {} — the caller saw an empty object instead of the
+// value. Promises are awaited now, bounded by a timeout so a never-settling one cannot hang the server.
+export async function uiEvaluate({ expression, timeout_ms = 30000 }) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`ui_evaluate: no result after ${timeout_ms} ms (Promise not settled)`)), timeout_ms);
+  });
+  try {
+    const result = await Promise.race([evaluate(expression, { awaitPromise: true }), timeout]);
+    return { success: true, result };
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -6,7 +6,14 @@ export function registerDataTools(server) {
   server.tool('data_get_ohlcv', 'Get OHLCV bar data from the chart. Use summary=true for compact stats instead of all bars (saves context).', {
     count: z.coerce.number().optional().describe('Number of bars to retrieve (max 500, default 100)'),
     summary: z.coerce.boolean().optional().describe('Return summary stats (high, low, open, close, avg volume, range) instead of all bars — much smaller output'),
-  }, async ({ count, summary }) => {
+    timeframe: z.string().optional().describe('NOT supported — bars come in the chart\'s current resolution. Passing it is refused; set the resolution with chart_set_timeframe first'),
+    bars: z.coerce.number().optional().describe('NOT supported — use count. Passing it is refused'),
+  }, async ({ count, summary, timeframe, bars }) => {
+    // Fork `lokal`: unknown keys used to be stripped silently, so a call with timeframe/bars
+    // returned bars of another resolution or another length without a word.
+    if (timeframe !== undefined || bars !== undefined) {
+      return jsonResult({ success: false, error: `data_get_ohlcv does not take ${timeframe !== undefined ? 'timeframe' : 'bars'}: bars come in the chart's current resolution (set it with chart_set_timeframe), the length is count.` }, true);
+    }
     try { return jsonResult(await core.getOhlcv({ count, summary })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });

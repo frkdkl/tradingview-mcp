@@ -7,7 +7,31 @@ function _resolve(deps) {
   return { evaluate: deps?.evaluate || _evaluate, getChartApi: deps?.getChartApi || _getChartApi };
 }
 
-export async function drawShape({ shape, point, point2, overrides: overridesRaw, text, _deps }) {
+// Fork `lokal`: the chart is shared with the user — the symbol can change between two calls.
+// An expected symbol matches the full name, or only the ticker when no exchange is given.
+export function sameSymbol(actual, expected) {
+  const norm = (s) => String(s || '').trim().toUpperCase();
+  const a = norm(actual), e = norm(expected);
+  if (!e) return true;
+  if (a === e) return true;
+  return !e.includes(':') && a.split(':').pop() === e;
+}
+
+// Keys of the requested overrides that the stored drawing does not carry — TradingView drops
+// unknown keys silently (borderColor on a line, textColor instead of textcolor).
+export function missingOverrideKeys(overrides, props) {
+  if (!props || typeof props !== 'object') return [];
+  return Object.keys(overrides || {}).filter((key) => {
+    let node = props;
+    for (const part of key.split('.')) {
+      if (node == null || typeof node !== 'object' || !(part in node)) return true;
+      node = node[part];
+    }
+    return false;
+  });
+}
+
+export async function drawShape({ shape, point, point2, overrides: overridesRaw, text, expected_symbol, _deps }) {
   const { evaluate, getChartApi } = _resolve(_deps);
   const overrides = overridesRaw ? (typeof overridesRaw === 'string' ? JSON.parse(overridesRaw) : overridesRaw) : {};
   const apiPath = await getChartApi();
@@ -17,31 +41,55 @@ export async function drawShape({ shape, point, point2, overrides: overridesRaw,
   const p1time = requireFinite(point.time, 'point.time');
   const p1price = requireFinite(point.price, 'point.price');
 
+  const symbol = await evaluate(`${apiPath}.symbol()`);
+  if (expected_symbol && !sameSymbol(symbol, expected_symbol)) {
+    return { success: false, shape, symbol, error: `Chart shows ${symbol}, not ${expected_symbol} — nothing drawn.` };
+  }
+
   const before = await evaluate(`${apiPath}.getAllShapes().map(function(s) { return s.id; })`);
 
+  // createShape/createMultipointShape return the id or a Promise of it — await either.
+  let call;
   if (point2) {
     const p2time = requireFinite(point2.time, 'point2.time');
     const p2price = requireFinite(point2.price, 'point2.price');
-    await evaluate(`
-      ${apiPath}.createMultipointShape(
+    call = `${apiPath}.createMultipointShape(
         [{ time: ${p1time}, price: ${p1price} }, { time: ${p2time}, price: ${p2price} }],
         { shape: ${safeString(shape)}, overrides: ${overridesStr}, text: ${textStr} }
-      )
-    `);
+      )`;
   } else {
-    await evaluate(`
-      ${apiPath}.createShape(
+    call = `${apiPath}.createShape(
         { time: ${p1time}, price: ${p1price} },
         { shape: ${safeString(shape)}, overrides: ${overridesStr}, text: ${textStr} }
-      )
-    `);
+      )`;
+  }
+  let newId = await evaluate(`Promise.resolve(${call}).then(function(id) { return id == null ? null : String(id); })`, { awaitPromise: true });
+
+  if (!newId) {
+    await new Promise(r => setTimeout(r, 200));
+    const after = await evaluate(`${apiPath}.getAllShapes().map(function(s) { return s.id; })`);
+    newId = (after || []).find(id => !(before || []).includes(id)) || null;
+  }
+  if (!newId) {
+    return { success: false, shape, symbol, entity_id: null, error: 'TradingView returned no drawing — nothing was created (check shape name and points).' };
   }
 
-  await new Promise(r => setTimeout(r, 200));
-  const after = await evaluate(`${apiPath}.getAllShapes().map(function(s) { return s.id; })`);
-  const newId = (after || []).find(id => !(before || []).includes(id)) || null;
-  const result = { entity_id: newId };
-  return { success: true, shape, entity_id: result?.entity_id };
+  const stored = await evaluate(`
+    (function() {
+      try {
+        var s = ${apiPath}.getShapeById(${safeString(newId)});
+        var props = null;
+        try { props = s.getProperties(); } catch (e) { props = null; }
+        return { props: props, visible: typeof s.isVisible === 'function' ? s.isVisible() : null };
+      } catch (e) { return { error: e.message }; }
+    })()
+  `);
+  const ignored = missingOverrideKeys(overrides, stored && stored.props);
+  return {
+    success: true, shape, entity_id: newId, symbol,
+    ...(stored && stored.visible != null && { visible: stored.visible }),
+    ...(ignored.length && { overrides_ignored: ignored, warning: 'TradingView did not store these override keys — check spelling and the shape\'s property names.' }),
+  };
 }
 
 export async function listDrawings() {
@@ -50,10 +98,11 @@ export async function listDrawings() {
     (function() {
       var api = ${apiPath};
       var all = api.getAllShapes();
-      return all.map(function(s) { return { id: s.id, name: s.name }; });
+      return { symbol: api.symbol(), shapes: all.map(function(s) { return { id: s.id, name: s.name }; }) };
     })()
   `);
-  return { success: true, count: shapes?.length || 0, shapes: shapes || [] };
+  const list = (shapes && shapes.shapes) || [];
+  return { success: true, symbol: shapes && shapes.symbol, count: list.length, shapes: list };
 }
 
 export async function getProperties({ entity_id }) {
@@ -85,8 +134,14 @@ export async function getProperties({ entity_id }) {
   return { success: true, ...result };
 }
 
-export async function removeOne({ entity_id }) {
+export async function removeOne({ entity_id, expected_symbol }) {
   const apiPath = await _getChartApi();
+  if (expected_symbol) {
+    const symbol = await _evaluate(`${apiPath}.symbol()`);
+    if (!sameSymbol(symbol, expected_symbol)) {
+      return { success: false, entity_id, symbol, error: `Chart shows ${symbol}, not ${expected_symbol} — nothing removed.` };
+    }
+  }
   const result = await _evaluate(`
     (function() {
       var api = ${apiPath};

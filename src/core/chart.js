@@ -37,6 +37,22 @@ export async function getState({ _deps } = {}) {
   return { success: true, ...state };
 }
 
+// Fork `lokal`: zoomToBarsRange leaves the price scale fixed — the next series shows on a foreign
+// scale, and the state outlives the session. Switch auto-scale back on and report the measured state
+// (same sequence as the vault's __fenster: setMode, then the property chain, which is the one that works).
+async function _restoreAutoScale(evaluate) {
+  const read = `(function() { try { var ps = ${CHART_API}._chartWidget.model().mainSeries().priceScale(); return typeof ps.isAutoScale === 'function' ? ps.isAutoScale() : null; } catch (e) { return null; } })()`;
+  await evaluate(`(function() { try { ${CHART_API}._chartWidget.model().mainSeries().priceScale().setMode({ autoScale: true, scaleSeriesOnly: false }); } catch (e) {} })()`);
+  await new Promise(r => setTimeout(r, 150));
+  let auto = await evaluate(read);
+  if (auto === false) {
+    await evaluate(`(function() { try { ${CHART_API}._chartWidget.model().mainSeries().priceScale().properties().autoScale.setValue(true); } catch (e) {} })()`);
+    await new Promise(r => setTimeout(r, 150));
+    auto = await evaluate(read);
+  }
+  return auto === undefined ? null : auto;
+}
+
 export async function setSymbol({ symbol, _deps }) {
   const { evaluateAsync, waitForChartReady } = _resolve(_deps);
   await evaluateAsync(`
@@ -211,7 +227,11 @@ export async function setVisibleRange({ from, to, _deps }) {
       catch(e) { return { from: 0, to: 0, error: e.message }; }
     })()
   `);
-  return { success: true, requested: { from, to }, actual: actual || { from: 0, to: 0 } };
+  const auto_scale = await _restoreAutoScale(evaluate);
+  return {
+    success: true, requested: { from, to }, actual: actual || { from: 0, to: 0 }, auto_scale,
+    ...(auto_scale === false && { warning: 'Auto-scale is still OFF after zooming — check the price scale.' }),
+  };
 }
 
 export async function scrollToDate({ date, _deps } = {}) {
@@ -251,7 +271,11 @@ export async function scrollToDate({ date, _deps } = {}) {
     })()
   `);
   await new Promise(r => setTimeout(r, 500));
-  return { success: true, date, centered_on: timestamp, resolution, window: { from, to } };
+  const auto_scale = await _restoreAutoScale(evaluate);
+  return {
+    success: true, date, centered_on: timestamp, resolution, window: { from, to }, auto_scale,
+    ...(auto_scale === false && { warning: 'Auto-scale is still OFF after scrolling — check the price scale.' }),
+  };
 }
 
 export async function symbolInfo({ _deps } = {}) {

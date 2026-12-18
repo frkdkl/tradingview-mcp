@@ -86,9 +86,10 @@ export function registerUiTools(server) {
   });
 
   server.tool('ui_evaluate', 'Execute JavaScript code in the TradingView page context for advanced automation', {
-    expression: z.string().describe('JavaScript expression to evaluate in the page context. Wrap in IIFE for complex logic.'),
-  }, async ({ expression }) => {
-    try { return jsonResult(await core.uiEvaluate({ expression })); }
+    expression: z.string().describe('JavaScript expression to evaluate in the page context. Wrap in IIFE for complex logic. A returned Promise is awaited.'),
+    timeout_ms: z.coerce.number().optional().describe('Give up waiting for a Promise after this many ms (default 30000)'),
+  }, async ({ expression, timeout_ms }) => {
+    try { return jsonResult(await core.uiEvaluate({ expression, timeout_ms })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 }

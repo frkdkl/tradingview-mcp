@@ -10,7 +10,7 @@ import { fileURLToPath } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCREENSHOT_DIR = join(dirname(dirname(__dirname)), 'screenshots');
 
-export async function captureScreenshot({ region, filename, method, waitForRender = false } = {}) {
+export async function captureScreenshot({ region, filename, method, waitForRender = true } = {}) {
   mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
   if (waitForRender) await waitForChartRender();

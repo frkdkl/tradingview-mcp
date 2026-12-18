@@ -3,6 +3,16 @@ import { evaluate } from './connection.js';
 const DEFAULT_TIMEOUT = 10000;
 const POLL_INTERVAL = 200;
 
+// The API symbol decides (EXCHANGE:TICKER, or the ticker alone when no exchange is given);
+// the legend text is only a fallback when the API is not reachable.
+function _symbolMatches(state, expectedSymbol) {
+  const want = String(expectedSymbol).toUpperCase();
+  const api = String(state.apiSymbol || '').toUpperCase();
+  if (api) return api === want || (!want.includes(':') && api.split(':').pop() === want);
+  const legend = String(state.currentSymbol || '').toUpperCase();
+  return !legend || legend.includes(want.split(':').pop());
+}
+
 export async function waitForChartReady(expectedSymbol = null, expectedTf = null, timeout = DEFAULT_TIMEOUT) {
   const start = Date.now();
   let lastBarCount = -1;
@@ -28,8 +38,12 @@ export async function waitForChartReady(expectedSymbol = null, expectedTf = null
         var symbolEl = document.querySelector('[data-name="legend-source-title"]')
           || document.querySelector('[class*="title"] [class*="apply-common-tooltip"]');
         var currentSymbol = symbolEl ? symbolEl.textContent.trim() : '';
+        // Fork \`lokal\`: the legend shows a description ("U.S. Dollar / Japanese Yen"), not
+        // the ticker — the API symbol is what callers pass as expectedSymbol.
+        var apiSymbol = '';
+        try { apiSymbol = window.TradingViewApi._activeChartWidgetWV.value().symbol() || ''; } catch (e) {}
 
-        return { isLoading: !!isLoading, barCount: barCount, currentSymbol: currentSymbol };
+        return { isLoading: !!isLoading, barCount: barCount, currentSymbol: currentSymbol, apiSymbol: apiSymbol };
       })()
     `);
 
@@ -46,7 +60,7 @@ export async function waitForChartReady(expectedSymbol = null, expectedTf = null
     }
 
     // Check symbol match if expected
-    if (expectedSymbol && state.currentSymbol && !state.currentSymbol.toUpperCase().includes(expectedSymbol.toUpperCase())) {
+    if (expectedSymbol && !_symbolMatches(state, expectedSymbol)) {
       stableCount = 0;
       await new Promise(r => setTimeout(r, POLL_INTERVAL));
       continue;
