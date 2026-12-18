@@ -15,8 +15,10 @@ export function registerDrawingTools(server) {
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 
-  server.tool('draw_list', 'List all shapes/drawings on the chart', {}, async () => {
-    try { return jsonResult(await core.listDrawings()); }
+  server.tool('draw_list', 'List the drawings of the chart\'s active symbol (the symbol is named in the result)', {
+    detail: z.coerce.boolean().optional().describe('Also return points and visibility per drawing'),
+  }, async ({ detail }) => {
+    try { return jsonResult(await core.listDrawings({ detail })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 

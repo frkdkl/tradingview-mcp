@@ -1,6 +1,7 @@
 /**
  * Core chart control logic.
  */
+import { parseUtc } from '../utc.js';
 import { evaluate as _evaluate, evaluateAsync as _evaluateAsync, safeString, requireFinite } from '../connection.js';
 import { waitForChartReady as _waitForChartReady } from '../wait.js';
 
@@ -26,10 +27,20 @@ export async function getState({ _deps } = {}) {
           return { id: s.id, name: s.name || s.title || 'unknown' };
         });
       } catch(e) {}
+      // Fork \`lokal\`: a fixed or inverted price scale makes drawings and readings look wrong —
+      // name both, so a caller sees it before measuring.
+      var autoScale = null, inverted = null;
+      try {
+        var ps = chart._chartWidget.model().mainSeries().priceScale();
+        autoScale = typeof ps.isAutoScale === 'function' ? ps.isAutoScale() : null;
+        inverted = typeof ps.isInverted === 'function' ? ps.isInverted() : null;
+      } catch(e) {}
       return {
         symbol: chart.symbol(),
         resolution: chart.resolution(),
         chartType: chart.chartType(),
+        auto_scale: autoScale,
+        inverted: inverted,
         studies: studies,
       };
     })()
@@ -238,7 +249,7 @@ export async function scrollToDate({ date, _deps } = {}) {
   const { evaluate } = _resolve(_deps);
   let timestamp;
   if (/^\d+$/.test(date)) timestamp = Number(date);
-  else timestamp = Math.floor(new Date(date).getTime() / 1000);
+  else timestamp = Math.floor(parseUtc(date) / 1000);
   if (isNaN(timestamp)) throw new Error(`Could not parse date: ${date}. Use ISO format (2024-01-15) or unix timestamp.`);
 
   const resolution = await evaluate(`${CHART_API}.resolution()`);

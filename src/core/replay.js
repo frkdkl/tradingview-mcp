@@ -1,6 +1,7 @@
 /**
  * Core replay mode logic.
  */
+import { parseUtc } from '../utc.js';
 import { evaluate as _evaluate, getReplayApi as _getReplayApi } from '../connection.js';
 
 export const VALID_AUTOPLAY_DELAYS = [100, 143, 200, 300, 1000, 2000, 3000, 5000, 10000];
@@ -29,7 +30,7 @@ export async function start({ date, _deps } = {}) {
   // page context, otherwise the promise is fire-and-forget and replay state says
   // "started" but stepping doesn't work (issue #26).
   if (date) {
-    const ts = new Date(date).getTime();
+    const ts = parseUtc(date);
     if (isNaN(ts)) throw new Error(`Invalid date: "${date}". Use YYYY-MM-DD format.`);
     await evaluate(`${rp}.selectDate(${ts}).then(function() { return 'ok'; })`);
   } else {
@@ -71,7 +72,12 @@ export async function step({ _deps } = {}) {
     currentDate = await evaluate(wv(`${rp}.currentDate()`));
     if (currentDate !== before) break;
   }
-  return { success: true, action: 'step', current_date: currentDate };
+  // Fork `lokal`: a step that did not move the replay point used to report success.
+  const advanced = currentDate !== before;
+  return {
+    success: advanced, action: 'step', current_date: currentDate, advanced,
+    ...(!advanced && { error: 'Replay did not advance — currentDate unchanged after 3 s (end of data, or the step was lost).' }),
+  };
 }
 
 export async function autoplay({ speed, _deps } = {}) {

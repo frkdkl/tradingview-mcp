@@ -4,7 +4,8 @@
 import { evaluate, evaluateAsync, KNOWN_PATHS, safeString } from '../connection.js';
 import { waitForChartReady } from '../wait.js';
 
-const MAX_OHLCV_BARS = 500;
+const MAX_OHLCV_BARS = 500;          // full bar list — more does not fit a tool result
+const MAX_OHLCV_SUMMARY_BARS = 5000; // summary=true: the series can be long, the result stays small
 const MAX_TRADES = 20;
 
 // Round to 8 dp — enough to kill float noise (29899.999999997 → 29900) without
@@ -135,7 +136,21 @@ function buildGraphicsJS(collectionName, mapKey, filter) {
 }
 
 export async function getOhlcv({ count, summary } = {}) {
-  const limit = Math.min(count || 100, MAX_OHLCV_BARS);
+  // Fork `lokal`: 500 was a cap of the tool, not of the data (~21,000 bars per resolution load on
+  // request). With summary the count goes to 5000, and history is paged in when fewer bars are loaded.
+  const cap = summary ? MAX_OHLCV_SUMMARY_BARS : MAX_OHLCV_BARS;
+  const wanted = count || 100;
+  const limit = Math.min(wanted, cap);
+  for (let i = 0; i < 12; i++) {
+    const st = await evaluate(`(function() {
+      var ms = window.TradingViewApi._activeChartWidgetWV.value()._chartWidget.model().mainSeries();
+      var b = ms.bars(); var more = true; try { more = ms.requestMoreDataAvailable(); } catch (e) {}
+      return { size: b && typeof b.size === 'function' ? b.size() : 0, more: more };
+    })()`).catch(() => null);
+    if (!st || st.size >= limit || !st.more) break;
+    await evaluate(`(function() { try { window.TradingViewApi._activeChartWidgetWV.value()._chartWidget.model().mainSeries().requestMoreData(${Math.max(500, limit - 0)}); } catch (e) {} })()`).catch(() => null);
+    await new Promise(r => setTimeout(r, 1500));
+  }
   let data;
   try {
     data = await evaluate(`
@@ -169,7 +184,8 @@ export async function getOhlcv({ count, summary } = {}) {
     const first = bars[0];
     const last = bars[bars.length - 1];
     return {
-      success: true, resolution, bar_count: bars.length,
+      success: true, resolution, bar_count: bars.length, total_available: data.total_bars,
+      ...(wanted > limit && { capped: true, cap }),
       period: { from: first.time, to: last.time },
       open: first.open, close: last.close,
       high: Math.max(...highs), low: Math.min(...lows),
@@ -181,7 +197,11 @@ export async function getOhlcv({ count, summary } = {}) {
     };
   }
 
-  return { success: true, resolution, bar_count: data.bars.length, total_available: data.total_bars, source: data.source, bars: data.bars };
+  return {
+    success: true, resolution, bar_count: data.bars.length, total_available: data.total_bars, source: data.source,
+    ...(wanted > limit && { capped: true, cap, note: 'The full bar list is capped at 500 — use summary: true for up to 5000 bars.' }),
+    bars: data.bars,
+  };
 }
 
 export async function getIndicator({ entity_id }) {
@@ -412,6 +432,7 @@ async function _getQuoteInternal({ symbol } = {}) {
         try { ext = api.symbolExt() || {}; } catch(e) {}
         var bars = ${BARS_PATH};
         var quote = { symbol: sym };
+        try { quote.bar_resolution = api.resolution(); } catch(e) {}
         if (bars && typeof bars.lastIndex === 'function') {
           var last = bars.valueAt(bars.lastIndex());
           if (last) { quote.time = last[0]; quote.open = last[1]; quote.high = last[2]; quote.low = last[3]; quote.close = last[4]; quote.last = last[4]; quote.volume = last[5] || 0; }
@@ -551,13 +572,24 @@ export async function getStudyValues() {
               if (Object.keys(lean).length) inputs = lean;
             }
           } catch(e) {}
-          if (Object.keys(values).length > 0) results.push({ id: id, name: name, inputs: inputs, values: values });
+          var visible = null;
+          try { visible = s.properties && s.properties().visible ? s.properties().visible.value() : null; } catch(e) {}
+          if (Object.keys(values).length > 0) results.push({ id: id, name: name, visible: visible, inputs: inputs, values: values });
+          else if (visible === false) results.push({ id: id, name: name, visible: false, hidden: true });
         } catch(e) {}
       }
       return results;
     })()
   `);
-  return { success: true, study_count: data?.length || 0, studies: data || [] };
+  // Fork `lokal`: a hidden study has no data-window values — it used to vanish from the result, and a
+  // reader took the gap for 0. It is listed now, marked hidden, without values.
+  const all = data || [];
+  const hidden = all.filter((x) => x.hidden).map((x) => x.name);
+  const studies = all.filter((x) => !x.hidden);
+  return {
+    success: true, study_count: studies.length, studies,
+    ...(hidden.length && { hidden_studies: hidden, note: 'Hidden studies have no values — show them to read values.' }),
+  };
 }
 
 export async function getPineLines({ study_filter, verbose } = {}) {

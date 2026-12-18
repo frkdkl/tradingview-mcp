@@ -173,6 +173,8 @@ describe('step() — doStep and polling', () => {
     evaluate.calls = [];
     const result = await step({ _deps: { evaluate, getReplayApi: mockGetReplayApi() } });
     assert.equal(result.current_date, 5000);
+    assert.equal(result.advanced, false);
+    assert.equal(result.success, false);
   });
 
   it('throws when replay not started', async () => {

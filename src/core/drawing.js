@@ -31,6 +31,18 @@ export function missingOverrideKeys(overrides, props) {
   });
 }
 
+// A point moved by TradingView: a time on shapes where time matters (not horizontal_line), or a price.
+export function snappedPoints(shape, requested, stored) {
+  if (!Array.isArray(stored) || !stored.length) return false;
+  return requested.some((p, i) => {
+    const q = stored[i];
+    if (!q) return false;
+    const priceMoved = Math.abs(Number(q.price) - Number(p.price)) > Math.max(1e-9, Math.abs(Number(p.price)) * 1e-9);
+    const timeMoved = shape !== 'horizontal_line' && Number(q.time) !== Number(p.time);
+    return priceMoved || timeMoved;
+  });
+}
+
 export async function drawShape({ shape, point, point2, overrides: overridesRaw, text, expected_symbol, _deps }) {
   const { evaluate, getChartApi } = _resolve(_deps);
   const overrides = overridesRaw ? (typeof overridesRaw === 'string' ? JSON.parse(overridesRaw) : overridesRaw) : {};
@@ -78,27 +90,39 @@ export async function drawShape({ shape, point, point2, overrides: overridesRaw,
     (function() {
       try {
         var s = ${apiPath}.getShapeById(${safeString(newId)});
-        var props = null;
+        var props = null, points = null;
         try { props = s.getProperties(); } catch (e) { props = null; }
-        return { props: props, visible: typeof s.isVisible === 'function' ? s.isVisible() : null };
+        try { points = s.getPoints(); } catch (e) { points = null; }
+        return { props: props, points: points, visible: typeof s.isVisible === 'function' ? s.isVisible() : null };
       } catch (e) { return { error: e.message }; }
     })()
   `);
   const ignored = missingOverrideKeys(overrides, stored && stored.props);
+  const requested = point2 ? [point, point2] : [point];
+  const moved = snappedPoints(shape, requested, stored && stored.points);
   return {
     success: true, shape, entity_id: newId, symbol,
+    ...(moved && { snapped: true, points_requested: requested, points_stored: stored.points, snap_note: 'TradingView moved a point — to the bar grid, the edge of the loaded series or the visible window. getPoints() can also snap on read-back; check on a resolution with the target bar loaded.' }),
     ...(stored && stored.visible != null && { visible: stored.visible }),
     ...(ignored.length && { overrides_ignored: ignored, warning: 'TradingView did not store these override keys — check spelling and the shape\'s property names.' }),
   };
 }
 
-export async function listDrawings() {
+export async function listDrawings({ detail = false } = {}) {
   const apiPath = await _getChartApi();
+  // Fork `lokal`: with detail, points and visibility per drawing — what a caller otherwise rebuilt
+  // with its own dataSources() chain and counted wrong.
   const shapes = await _evaluate(`
     (function() {
       var api = ${apiPath};
       var all = api.getAllShapes();
-      return { symbol: api.symbol(), shapes: all.map(function(s) { return { id: s.id, name: s.name }; }) };
+      return { symbol: api.symbol(), shapes: all.map(function(s) {
+        var o = { id: s.id, name: s.name };
+        if (${detail ? 'true' : 'false'}) {
+          try { var sh = api.getShapeById(s.id); o.points = sh.getPoints(); o.visible = typeof sh.isVisible === 'function' ? sh.isVisible() : null; } catch (e) { o.detail_error = e.message; }
+        }
+        return o;
+      }) };
     })()
   `);
   const list = (shapes && shapes.shapes) || [];

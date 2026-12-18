@@ -12,8 +12,11 @@ export function registerAlertTools(server) {
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 
-  server.tool('alert_list', 'List active alerts', {}, async () => {
-    try { return jsonResult(await core.list()); }
+  server.tool('alert_list', 'List alerts with name, state and fire times. The condition payload (~880 chars each) only with verbose', {
+    verbose: z.coerce.boolean().optional().describe('Include the full condition payload (Carrier inputs etc.) — large on a full account'),
+    symbol: z.string().optional().describe('Only alerts on this symbol (EXCHANGE:TICKER, or the ticker alone)'),
+  }, async ({ verbose, symbol }) => {
+    try { return jsonResult(await core.list({ verbose, symbol })); }
     catch (err) { return jsonResult({ success: false, error: err.message }, true); }
   });
 

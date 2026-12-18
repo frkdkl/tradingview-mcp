@@ -38,8 +38,11 @@ export async function captureScreenshot({ region, filename, method, waitForRende
   if (region === 'chart') {
     const bounds = await evaluate(`
       (function() {
-        var el = document.querySelector('[data-name="pane-canvas"]')
+        // Fork \`lokal\`: the pane canvas alone cuts off both axes — take the chart table with
+        // price and time axis, falling back to the old targets.
+        var el = document.querySelector('.chart-markup-table')
           || document.querySelector('[class*="chart-container"]')
+          || document.querySelector('[data-name="pane-canvas"]')
           || document.querySelector('canvas');
         if (!el) return null;
         var rect = el.getBoundingClientRect();

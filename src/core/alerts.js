@@ -63,9 +63,12 @@ export async function create({ condition, price, message }) {
   `);
 }
 
-export async function list() {
-  // Use pricealerts REST API — returns structured data with alert_id, symbol, price, conditions
-  const result = await evaluateAsync(`
+// Fork `lokal`: the condition payload is ~880 characters per alert — a full account overflowed the
+// tool output. It comes only with verbose; a symbol filter narrows the list. The fields the REST route
+// has and the old mapping dropped (name, last_stop_reason, last_error, …) are passed through.
+export async function list({ verbose = false, symbol, _deps } = {}) {
+  const evalAsync = _deps?.evaluateAsync || evaluateAsync;
+  const result = await evalAsync(`
     fetch('https://pricealerts.tradingview.com/list_alerts', { credentials: 'include' })
       .then(function(r) { return r.json(); })
       .then(function(data) {
@@ -74,27 +77,50 @@ export async function list() {
           alerts: data.r.map(function(a) {
             var sym = '';
             try { sym = JSON.parse(a.symbol.replace(/^=/, '')).symbol || a.symbol; } catch(e) { sym = a.symbol; }
-            return {
+            var o = {
               alert_id: a.alert_id,
+              name: a.name,
               symbol: sym,
               type: a.type,
               message: a.message,
               active: a.active,
-              condition: a.condition,
               resolution: a.resolution,
               created: a.create_time,
               last_fired: a.last_fire_time,
+              last_fire_bar_time: a.last_fire_bar_time,
               expiration: a.expiration,
+              expiration_policy: a.expiration_policy,
+              auto_deactivate: a.auto_deactivate,
+              last_stop_reason: a.last_stop_reason,
+              last_error: a.last_error,
+              frequency: a.frequency,
+              cross_interval: a.cross_interval,
             };
+            if (${verbose ? 'true' : 'false'}) o.condition = a.condition;
+            return o;
           })
         };
       })
       .catch(function(e) { return { alerts: [], error: e.message }; })
   `);
-  return { success: true, alert_count: result?.alerts?.length || 0, source: 'internal_api', alerts: result?.alerts || [], error: result?.error };
+  let alerts = result?.alerts || [];
+  if (symbol) {
+    const want = String(symbol).toUpperCase();
+    alerts = alerts.filter((a) => {
+      const s = String(a.symbol || '').toUpperCase();
+      return s === want || (!want.includes(':') && s.split(':').pop() === want);
+    });
+  }
+  return {
+    success: true, alert_count: alerts.length, source: 'internal_api', alerts,
+    ...(symbol && { filtered_by: symbol, total_in_account: result?.alerts?.length || 0 }),
+    ...(!verbose && { note: 'condition omitted — pass verbose: true for the full payload' }),
+    ...(result?.error && { error: result.error }),
+  };
 }
 
-export async function deleteAlerts({ delete_all, alert_ids, alert_id } = {}) {
+export async function deleteAlerts({ delete_all, alert_ids, alert_id, _deps } = {}) {
+  const ev = _deps?.evaluate || evaluate;
   // Fork `lokal`: deleting every alert at once is refused. The account carries dozens of alerts
   // tied to registries in the vault; one flag would wipe them all. Delete by id only.
   if (delete_all) {
@@ -108,7 +134,17 @@ export async function deleteAlerts({ delete_all, alert_ids, alert_id } = {}) {
     return { success: false, source: 'internal_api', error: 'Provide an alert_id to delete (from alert_list).' };
   }
 
-  const result = await evaluate(`
+  // Deleting an alert also removes its entry from the fire log — read what it was before it goes.
+  let before = [];
+  try {
+    const listed = await list({ _deps });
+    before = (listed.alerts || []).filter((a) => ids.includes(a.alert_id)).map((a) => ({
+      alert_id: a.alert_id, name: a.name, symbol: a.symbol, active: a.active,
+      last_fired: a.last_fired, last_fire_bar_time: a.last_fire_bar_time,
+    }));
+  } catch { /* best-effort: deletion still proceeds */ }
+
+  const result = await ev(`
     (function() {
       try {
         var x = new XMLHttpRequest();
@@ -122,7 +158,7 @@ export async function deleteAlerts({ delete_all, alert_ids, alert_id } = {}) {
     })()
   `);
   if (result && result.ok) {
-    return { success: true, source: 'internal_api', deleted_count: ids.length, alert_ids: ids };
+    return { success: true, source: 'internal_api', deleted_count: ids.length, alert_ids: ids, deleted: before };
   }
   return { success: false, source: 'internal_api', alert_ids: ids, error: (result && (result.error || result.response)) || 'delete failed' };
 }
